@@ -25,9 +25,17 @@ class ResponsiveWebServer : public WebServer {
   }
 };
 ResponsiveWebServer server(80);
-struct Bus { bool ready=false; uint32_t last=0; bool seen=false; };
+struct Bus { 
+  bool ready=false; 
+  uint32_t last=0; 
+  bool seen=false; 
+};
 Bus chassis, vehicle;
-static MCP2515::ERROR sendOtherA(const struct can_frame* f){ return mcp.sendMessage(f); }
+
+static MCP2515::ERROR sendOtherA(const struct can_frame* f){ 
+  return mcp.sendMessage(f); 
+}
+
 // ---- 打灯自动变道全局状态（声明需早于 status()）----
 static const uint32_t UI_CHASSIS_ID = 0x293;
 bool autoLcEnabled = false, autoLcNvsReady = false;
@@ -198,12 +206,15 @@ void startServiceBurst(bool enter){
 }
 // 在 loop 中推进维护模式连发（非阻塞，每 10ms 一帧，共 4 帧）
 void serviceTick(){
-  if(!serviceBurstActive) return;
+  if(!serviceBurstActive) 
+    return;
   uint32_t now=millis();
-  if(serviceLastBurstMs!=0 && uint32_t(now-serviceLastBurstMs)<10) return;
+  if(serviceLastBurstMs!=0 && uint32_t(now-serviceLastBurstMs)<10) 
+    return;
   serviceLastBurstMs = now ? now : 1;
   uint8_t data[8]={0,0,0,0,0,0,0,0};
-  if(serviceBurstValue) data[5]=0x80; // byte5 bit7 = 1 进入维护模式
+  if(serviceBurstValue) 
+    data[5]=0x80; // byte5 bit7 = 1 进入维护模式
   (void)sendServiceFrame(data);
   if(serviceBurstRemain>0) serviceBurstRemain--;
   if(serviceBurstRemain==0) serviceBurstActive=false;
@@ -488,11 +499,6 @@ static void loadFeatureConfiguration(){
   { Preferences p; if(p.begin("feature-ui",false)){ autoLcEnabled=p.getBool("autolc",false); dndEnabled=p.getBool("dnd",false); autoLcNvsReady=true; dndNvsReady=true; p.end(); } }
   { Preferences p; if(p.begin("tlssc-ref",false)){ uint8_t v=p.getUChar("config",0); tlsRefCfg.enabled=(v&1)!=0; tlsRefCfg.block_highway=(v&2)!=0; tlsRefCfg.block_noa=(v&4)!=0; tlsRefNvsReady=true; p.end(); } }
 }
-void setup(){Serial.begin(115200); loadFeatureConfiguration(); pinMode(MCP_RESET,OUTPUT);digitalWrite(MCP_RESET,LOW);delay(10);digitalWrite(MCP_RESET,HIGH);delay(20);SPI.begin(SCK_PIN,MISO_PIN,MOSI_PIN,MCP_CS);
-// Official example uses the library default oscillator setting. Verify against your board.
-chassis.ready=(mcp.reset()==MCP2515::ERROR_OK && mcp.setBitrate(CAN_500KBPS)==MCP2515::ERROR_OK && mcp.setNormalMode()==MCP2515::ERROR_OK);
-twai_general_config_t g=TWAI_GENERAL_CONFIG_DEFAULT((gpio_num_t)TWAI_TX,(gpio_num_t)TWAI_RX,TWAI_MODE_NORMAL);g.tx_queue_len=8;g.rx_queue_len=64;twai_timing_config_t t=TWAI_TIMING_CONFIG_500KBITS();twai_filter_config_t f=TWAI_FILTER_CONFIG_ACCEPT_ALL();vehicle.ready=(twai_driver_install(&g,&t,&f)==ESP_OK && twai_start()==ESP_OK);
-WiFi.mode(WIFI_AP); if(!WiFi.softAP(SSID,PASSWORD)) Serial.println("AP start failed"); server.on("/",HTTP_GET,[]{server.sendHeader("Cache-Control","no-store"); server.send_P(200,"text/html; charset=utf-8",PAGE);});server.on("/status",HTTP_GET,status);server.on("/auto-lane-change",HTTP_POST,autoLcHandler);server.on("/tlscc-reference",HTTP_POST,tlsRefHandler);server.on("/dnd",HTTP_POST,dndHandler);server.on("/maintenance",HTTP_POST,maintenanceHandler);server.on("/update",HTTP_GET,otaPageHandler);server.on("/update",HTTP_POST,otaFinishedHandler,otaUploadHandler);server.begin();Serial.println(WiFi.softAPIP());}
 static bool refCanBRunning(){
   twai_status_info_t st;
   return vehicle.ready && twai_get_status_info(&st)==ESP_OK && st.state==TWAI_STATE_RUNNING;
@@ -500,8 +506,10 @@ static bool refCanBRunning(){
 // Drain the MCP2515 both before and after synchronous web processing.
 void pollChassis(){
   struct can_frame frame;
-  if(!chassis.ready) return;
-  if(!refCanBRunning()) tlsRefFreshB=false;
+  if(!chassis.ready) 
+    return;
+  if(!refCanBRunning()) 
+    tlsRefFreshB=false;
   for(int i=0;i<32 && mcp.readMessage(&frame)==MCP2515::ERROR_OK;i++){
     chassis.last=millis(); chassis.seen=true;
     if(!(frame.can_id & (CAN_EFF_FLAG|CAN_RTR_FLAG|CAN_ERR_FLAG)) && frame.can_dlc<=8){ tlsRefFreshA=true; tlsRefLastA=millis(); }
@@ -514,24 +522,96 @@ void pollChassis(){
     dndScrollCycle.requireQuietAfterBacklog(millis());
   }
 }
-void loop(){
-  if(!otaInProgress && !tlsRefFlushRx && !otaRebootPending) pollChassis();
-  uint32_t webStart=millis(); server.handleClient();
-  uint32_t webMs=uint32_t(millis()-webStart);
-  if(webMs>=t2can::DndScrollCycle::kTemplateMaxAgeMs){ dndScrollCycle.invalidateTemplateAt(millis()); dndDiscardScrollBacklog=true; }
-  if(otaRebootPending){ delay(800); ESP.restart(); return; }
-// CAN B 总线故障（BUS_OFF）检测与恢复；恢复后重新计入就绪
-canBRecoverTick();
-// OTA 上传期间：完全暂停全部 CAN 发送，只保留网页/接收推进
-if(otaInProgress){ delay(1); return; }
-if(tlsRefFlushRx){
-  struct can_frame stale; for(int i=0;i<32 && mcp.readMessage(&stale)==MCP2515::ERROR_OK;i++){}
-  twai_clear_receive_queue(); tlsRefFreshA=false; tlsRefFreshB=false; tlsRefState.ap_valid=false; tlsRefFlushRx=false;
+
+
+void setup(){
+  Serial.begin(115200); 
+  loadFeatureConfiguration(); 
+  pinMode(MCP_RESET,OUTPUT);
+  digitalWrite(MCP_RESET,LOW);
+  delay(10);
+  digitalWrite(MCP_RESET,HIGH);
+  delay(20);
+  SPI.begin(SCK_PIN,MISO_PIN,MOSI_PIN,MCP_CS);
+
+// Official example uses the library default oscillator setting. Verify against your board.
+  chassis.ready=(
+    mcp.reset()==MCP2515::ERROR_OK && 
+    mcp.setBitrate(CAN_500KBPS)==MCP2515::ERROR_OK && 
+    mcp.setNormalMode()==MCP2515::ERROR_OK
+  );
+
+  twai_general_config_t g=TWAI_GENERAL_CONFIG_DEFAULT((gpio_num_t)TWAI_TX,(gpio_num_t)TWAI_RX,TWAI_MODE_NORMAL);
+  g.tx_queue_len=8;
+  g.rx_queue_len=64;
+  twai_timing_config_t t=TWAI_TIMING_CONFIG_500KBITS();
+  twai_filter_config_t f=TWAI_FILTER_CONFIG_ACCEPT_ALL();
+
+  vehicle.ready=(twai_driver_install(&g,&t,&f)==ESP_OK && twai_start()==ESP_OK);
+
+  WiFi.mode(WIFI_AP); 
+  if(!WiFi.softAP(SSID,PASSWORD)) {
+    Serial.println("AP start failed");
+  }
+  server.on("/",HTTP_GET,[]{server.sendHeader("Cache-Control","no-store"); server.send_P(200,"text/html; charset=utf-8",PAGE);});
+  server.on("/status",HTTP_GET,status);
+  server.on("/auto-lane-change",HTTP_POST,autoLcHandler);
+  server.on("/tlscc-reference",HTTP_POST,tlsRefHandler);
+  server.on("/dnd",HTTP_POST,dndHandler);
+  server.on("/maintenance",HTTP_POST,maintenanceHandler);
+  server.on("/update",HTTP_GET,otaPageHandler);
+  server.on("/update",HTTP_POST,otaFinishedHandler,otaUploadHandler);
+  server.begin();
+  Serial.println(WiFi.softAPIP());
 }
+
+void loop(){
+  if(!otaInProgress && !tlsRefFlushRx && !otaRebootPending) 
+    pollChassis();
+  uint32_t webStart=millis(); 
+  server.handleClient();
+  uint32_t webMs=uint32_t(millis()-webStart);
+  if(webMs>=t2can::DndScrollCycle::kTemplateMaxAgeMs){ 
+    dndScrollCycle.invalidateTemplateAt(millis()); 
+    dndDiscardScrollBacklog=true; 
+  }
+  if(otaRebootPending){ 
+    delay(800); 
+    ESP.restart(); 
+    return; 
+  }
+// CAN B 总线故障（BUS_OFF）检测与恢复；恢复后重新计入就绪
+  canBRecoverTick();
+// OTA 上传期间：完全暂停全部 CAN 发送，只保留网页/接收推进
+  if(otaInProgress){ 
+    delay(1); 
+    return; 
+  }
+  if(tlsRefFlushRx){
+    struct can_frame stale; 
+    for(int i=0;i<32 && mcp.readMessage(&stale)==MCP2515::ERROR_OK;i++){}
+    twai_clear_receive_queue(); 
+    tlsRefFreshA=false; 
+    tlsRefFreshB=false; 
+    tlsRefState.ap_valid=false; 
+    tlsRefFlushRx=false;
+  }
+
 // 维护模式连发推进（非阻塞，10ms/帧 ×4）
-serviceTick();
+  serviceTick();
 // OTA 成功在网页处理后立即重启，避免再运行发送任务。
-pollChassis();
+  pollChassis();
 // Read recent manual input before scheduling the next automatic pulse.
-dndTick();
-twai_message_t msg;if(vehicle.ready)for(int i=0;i<32 && twai_receive(&msg,0)==ESP_OK;i++){vehicle.last=millis();vehicle.seen=true;if(refCanBRunning() && !msg.extd && !msg.rtr && msg.data_length_code<=8 && msg.identifier<=0x7ff){ tlsRefFreshB=true; tlsRefLastB=millis(); }}delay(1);}
+  dndTick();
+  twai_message_t msg;
+  if(vehicle.ready)
+    for(int i=0;i<32 && twai_receive(&msg,0)==ESP_OK;i++){
+      vehicle.last=millis();
+      vehicle.seen=true;
+      if(refCanBRunning() && !msg.extd && !msg.rtr && msg.data_length_code<=8 && msg.identifier<=0x7ff){
+        tlsRefFreshB=true;
+        tlsRefLastB=millis();
+      }
+    }
+  delay(1);
+}
