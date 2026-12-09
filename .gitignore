@@ -1,2 +1,15 @@
+# Ignore build output directories
 .pio/
-**/credentials.h
+
+# Ignore credentials files
+**/credentials.h    
+
+# Ignore other temporary files
+*.tmp
+*.log
+*.bak
+*.swp
+*.DS_Store
+*.cache
+# Ignore vs code settings
+.vscode/
