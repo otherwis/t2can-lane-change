@@ -43,4 +43,3 @@ try:
 except subprocess.CalledProcessError:
     sys.exit('镜像合并失败。请安装 esptool：python -m pip install esptool')
 print('完整固件已生成：' + str(output))
-print('该文件包含个人密码，请勿公开分享。')
