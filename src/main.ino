@@ -214,11 +214,6 @@ void pollChassis(){
 void setup(){
   Serial.begin(115200); 
   loadFeatureConfiguration(); 
-  pinMode(MCP_RESET,OUTPUT);
-  digitalWrite(MCP_RESET,LOW);
-  delay(10);
-  digitalWrite(MCP_RESET,HIGH);
-  delay(20);
   SPI.begin(SCK_PIN,MISO_PIN,MOSI_PIN,MCP_CS);
 
 // Official example uses the library default oscillator setting. Verify against your board.
@@ -244,51 +239,31 @@ void setup(){
   server.on("/status",HTTP_GET,status);
   server.on("/auto-lane-change",HTTP_POST,autoLcHandler);
   server.on("/dnd",HTTP_POST,dndHandler);
-  ota.registerRoutes([]() {
-    otaFlushRx = true;
-    dndScrollCycle.setEnabled(false);
-    dndScrollCycle.invalidateTemplate();
-    dndDiscardScrollBacklog = true;
-  });
+  
   server.begin();
   Serial.println(WiFi.softAPIP());
 }
 
 void loop(){
-  if(!ota.inProgress() && !otaFlushRx && !ota.restartPending()) 
-    pollChassis();
   uint32_t webStart=millis(); 
   server.handleClient();
   uint32_t webMs=uint32_t(millis()-webStart);
-  if(webMs>=t2can::DndScrollCycle::kTemplateMaxAgeMs){ 
-    dndScrollCycle.invalidateTemplateAt(millis()); 
-    dndDiscardScrollBacklog=true; 
-  }
-  if(ota.restartPending()){ 
-    ota.restart();
-    return; 
-  }
+  
   // CAN B 总线故障（BUS_OFF）检测与恢复；恢复后重新计入就绪
   canBRecoverTick();
-  // OTA 上传期间：完全暂停全部 CAN 发送，只保留网页/接收推进
-  if(ota.inProgress()){ 
-    delay(1); 
-    return; 
-  }
-  if(otaFlushRx){
-    struct can_frame stale; 
-    for(int i=0;i<32 && mcp.readMessage(&stale)==MCP2515::ERROR_OK;i++){}
-    twai_clear_receive_queue(); 
-    otaFlushRx=false;
-  }
-
-  // OTA 成功在网页处理后立即重启，避免再运行发送任务。
-  pollChassis();
-  // Read recent manual input before scheduling the next automatic pulse.
-  dndTick();
   twai_message_t msg;
   if(vehicle.ready)
     for(int i=0;i<32 && twai_receive(&msg,0)==ESP_OK;i++){
+      if(msg.identifier==0x293 && msg.data_length_code==8) {
+        //log frame for debugging
+        Serial.print("Received frame: ");
+        for(int i=0;i<msg.data_length_code;i++){
+          Serial.print(msg.data[i], HEX);
+          Serial.print(" ");
+        }
+        Serial.println();
+      }
+
       vehicle.last=millis();
       vehicle.seen=true;
     }
